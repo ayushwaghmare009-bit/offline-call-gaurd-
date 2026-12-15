@@ -1,0 +1,175 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>CallGuard | Sales Call Risk Checker</title>
+<style>
+  :root { --bg:#f3f5f9; --card:#fff; --ink:#172033; --muted:#647089; --line:#dde2ec; --accent:#2b54d6; --bad:#c4314b; --warn:#b76e00; --good:#1f7a4d; }
+  @media (prefers-color-scheme: dark) { :root { --bg:#10141f; --card:#1a2030; --ink:#e9edf7; --muted:#97a2bb; --line:#2c3448; --accent:#6d8dff; --bad:#ff7288; --warn:#ffb648; --good:#54cf93; } }
+  * { box-sizing:border-box; margin:0; padding:0; }
+  body { font-family:"Segoe UI","Nirmala UI",system-ui,sans-serif; background:var(--bg); color:var(--ink); }
+  main { max-width:860px; margin:0 auto; padding:32px 20px; }
+  h1 { font-size:32px; } h1 span { color:var(--accent); }
+  .sub { color:var(--muted); margin-bottom:22px; }
+  .card { background:var(--card); border:1px solid var(--line); border-radius:14px; padding:18px; margin-bottom:16px; }
+  h2 { font-size:16px; margin-bottom:12px; }
+  .row { display:flex; gap:10px; flex-wrap:wrap; align-items:center; }
+  button,select,input { font:inherit; font-size:14px; color:var(--ink); background:var(--card); border:1px solid var(--line); border-radius:9px; padding:8px 14px; }
+  button { cursor:pointer; } button:disabled { opacity:.5; }
+  .primary { background:var(--accent); border-color:var(--accent); color:#fff; font-weight:600; }
+  textarea { width:100%; min-height:110px; font:inherit; padding:12px; margin-bottom:10px; border:1px solid var(--line); border-radius:9px; background:transparent; color:var(--ink); }
+  #status { min-height:24px; margin-bottom:8px; color:var(--muted); }
+  #score { font-size:28px; font-weight:700; }
+  .meter { height:10px; background:var(--line); border-radius:9px; margin:10px 0 4px; overflow:hidden; }
+  .meter div { height:100%; }
+  .line { padding:12px; border-left:4px solid transparent; border-bottom:1px solid var(--line); }
+  .line.flag { border-left-color:var(--bad); }
+  .time { color:var(--muted); font-size:13px; margin-right:8px; }
+  .tag { display:block; color:var(--bad); font-size:14px; margin-top:6px; }
+  .tag small { color:var(--muted); }
+</style>
+</head>
+<body>
+<main>
+  <h1>Call<span>Guard</span></h1>
+  <p class="sub">Flags risky promises in sales calls. Audio is processed on this computer.</p>
+
+  <div class="card">
+    <h2>1. Record or upload a call</h2>
+    <div class="row">
+      <button id="record">&#127908; Start recording</button>
+      <input type="file" id="file" accept="audio/*,.mp3,.wav,.m4a">
+      <select id="language" aria-label="Call language">
+        <option value="">Auto language</option>
+        <option value="en">English</option>
+        <option value="hi">Hindi</option>
+      </select>
+      <button id="checkAudio" class="primary">Analyze audio</button>
+    </div>
+  </div>
+
+  <div class="card">
+    <h2>Or paste a transcript</h2>
+    <textarea id="text" placeholder="Paste what was said on the call..."></textarea>
+    <div class="row">
+      <button id="checkText" class="primary">Analyze text</button>
+      <button id="sample">Use sample</button>
+    </div>
+  </div>
+
+  <div id="status" role="status"></div>
+
+  <div class="card" id="result" hidden>
+    <div id="score"></div>
+    <div class="meter"><div id="bar"></div></div>
+    <div id="rows"></div>
+    <div class="row" style="margin-top:14px"><button id="save">Download report</button></div>
+  </div>
+</main>
+
+<script>
+  const $ = (id) => document.getElementById(id);
+  let recorder = null, recording = null, report = "";
+
+  const stamp = (s) => s === null ? "" : Math.floor(s / 60) + ":" + String(Math.floor(s % 60)).padStart(2, "0");
+
+  function show(data) {
+    $("result").hidden = false;
+    $("score").textContent = data.level + " risk: " + data.score + "/100";
+    const color = { High: "var(--bad)", Medium: "var(--warn)", Low: "var(--good)" }[data.level];
+    $("score").style.color = color;
+    $("bar").style.cssText = "width:" + data.score + "%;background:" + color;
+    $("rows").replaceChildren();
+    report = "CallGuard report\n" + $("score").textContent + "\n\n";
+    for (const row of data.rows) {
+      const line = document.createElement("div");
+      line.className = "line" + (row.findings.length ? " flag" : "");
+      const time = document.createElement("span");
+      time.className = "time";
+      time.textContent = stamp(row.time);
+      line.append(time, document.createTextNode(row.text));
+      report += (stamp(row.time) + " " + row.text).trim() + "\n";
+      for (const f of row.findings) {
+        const tag = document.createElement("span");
+        tag.className = "tag";
+        const how = document.createElement("small");
+        how.textContent = " (" + f.how + ") " + f.advice;
+        tag.append(document.createTextNode("\u26A0 " + f.category), how);
+        line.append(tag);
+        report += "   FLAG: " + f.category + " - " + f.advice + "\n";
+      }
+      $("rows").append(line);
+    }
+  }
+
+  async function send(url, options) {
+    $("checkAudio").disabled = $("checkText").disabled = true;
+    $("result").hidden = true;
+    $("status").textContent = "Analyzing... long calls can take a few minutes.";
+    try {
+      const res = await fetch(url, options);
+      if (res.status === 413) throw new Error("File is larger than 25 MB.");
+      const data = await res.json();
+      if (!res.ok) throw new Error(data.error);
+      show(data);
+      $("status").textContent = "";
+    } catch (err) {
+      $("status").textContent = err.message;
+    } finally {
+      $("checkAudio").disabled = $("checkText").disabled = false;
+    }
+  }
+
+  $("record").onclick = async () => {
+    if (recorder && recorder.state === "recording") { recorder.stop(); return; }
+    try {
+      const stream = await navigator.mediaDevices.getUserMedia({ audio: true });
+      const chunks = [];
+      recorder = new MediaRecorder(stream);
+      recorder.ondataavailable = (e) => chunks.push(e.data);
+      recorder.onstop = () => {
+        recording = new Blob(chunks, { type: recorder.mimeType });
+        stream.getTracks().forEach((t) => t.stop());
+        $("record").textContent = "\uD83C\uDFA4 Record again";
+        $("status").textContent = "Recording ready. Click Analyze audio.";
+      };
+      recorder.start();
+      $("file").value = "";
+      $("record").textContent = "\u25A0 Stop recording";
+    } catch (err) {
+      $("status").textContent = "Microphone not available: " + err.message;
+    }
+  };
+
+  $("file").onchange = () => { recording = null; };
+
+  $("checkAudio").onclick = () => {
+    if (recorder && recorder.state === "recording") { $("status").textContent = "Stop the recording first."; return; }
+    const audio = $("file").files[0] || recording;
+    if (!audio) { $("status").textContent = "Record or choose an audio file first."; return; }
+    const form = new FormData();
+    form.append("audio", audio, "call");
+    form.append("language", $("language").value);
+    send("/analyze-audio", { method: "POST", body: form });
+  };
+
+  $("checkText").onclick = () => send("/analyze-text", {
+    method: "POST", headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ text: $("text").value })
+  });
+
+  $("sample").onclick = () => {
+    $("text").value = "Hello sir, I am calling about our new investment plan. You get guaranteed returns of 20 percent. There is no risk at all. This offer ends today, so invest now. Mutual fund returns are not guaranteed.";
+  };
+
+  $("save").onclick = () => {
+    const link = document.createElement("a");
+    link.href = URL.createObjectURL(new Blob([report], { type: "text/plain" }));
+    link.download = "callguard-report.txt";
+    link.click();
+    URL.revokeObjectURL(link.href);
+  };
+</script>
+</body>
+</html>
